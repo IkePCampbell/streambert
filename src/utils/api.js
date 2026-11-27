@@ -330,9 +330,9 @@ export const getSourceUrl = (
     url.searchParams.set(src.colorParam, src.colorWithHash ? `#${hex}` : hex);
   }
 
-  if (subtitleLang && src.langParam) {
-    url.searchParams.set(src.langParam, subtitleLang);
-  }
+  // subtitleLang used to be sent as `sub` / `ds_lang`. Those parameters turn
+  // captions on. Captions stay off until the viewer opens them.
+  void subtitleLang;
 
   Object.entries(extraParams).forEach(([key, value]) => {
     if (value != null) {

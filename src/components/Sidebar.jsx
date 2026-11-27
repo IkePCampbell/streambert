@@ -125,6 +125,7 @@ export default function Sidebar({
         onClick={onSearch}
         icon={<SearchIcon />}
         label={isTvMode() ? "Search" : "Search  (⌘F)"}
+        data-sidebar="search"
       />
       <SideBtn
         active={page === "home"}
@@ -251,12 +252,13 @@ export default function Sidebar({
   );
 }
 
-function SideBtn({ active, onClick, icon, label, badge }) {
+function SideBtn({ active, onClick, icon, label, badge, ...rest }) {
   return (
     <button
       className={`sidebar-btn ${active ? "active" : ""}`}
       onClick={onClick}
       style={{ position: "relative" }}
+      {...rest}
     >
       {icon}
       <span className="tooltip">{label}</span>

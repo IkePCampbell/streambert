@@ -111,13 +111,14 @@ The Stick build is a sideload, not an Amazon Appstore app. The APK in `firetv/` 
 
 The Stick does not bundle the app. It loads a dev server on your computer.
 
-1. In `firetv/app/src/main/res/values/strings.xml`, set `start_url` to your computer's address:
+1. In `.env`, set the address the Stick should open. Vite does not read these. Do not commit them.
 
-```xml
-<string name="start_url">http://YOUR_LAN_IP:5173/?tv=1</string>
+```
+STREAMBERT_TV_URL=http://YOUR_LAN_IP:5173/?tv=1
+STREAMBERT_STICK=YOUR_STICK_IP:5555
 ```
 
-Use your own LAN address. Do not commit it.
+`strings.xml` stays `http://YOUR_LAN_IP:5173/?tv=1`. That placeholder is only the fallback compiled into the APK.
 
 2. From the repo, start the dev server and leave that computer awake:
 
@@ -140,7 +141,7 @@ adb -s YOUR_STICK_IP:5555 shell am start -n com.streambert.tv/.MainActivity
 
 On the remote, the D-pad moves focus and Select activates the focused control. Back leaves the current screen. While something is playing, Left and Rewind go back 10 seconds, Right and Fast-forward go forward 10 seconds, and Select presses Skip intro when that button is on screen. Otherwise Select pauses. Play pauses too.
 
-If your computer's LAN address changes, edit `start_url` and rebuild the APK. The shell keeps the URL it was built with.
+If your computer's LAN address changes, edit `STREAMBERT_TV_URL` in `.env` and run `npm run tv-url`. The Stick saves that address and opens it on later launches. The shell on the Stick has to be a build that includes this saver. Until that APK is installed, it keeps the URL it was built with.
 
 Build from `firetv/` with `./gradlew assembleDebug` (compile SDK 34, min SDK 21, Java 17). [`fire-tv-setup.readme`](fire-tv-setup.readme) has the manual build for when a full Gradle run is not practical, plus the rest of the remote behavior.
 

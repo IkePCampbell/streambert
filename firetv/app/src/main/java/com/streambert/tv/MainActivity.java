@@ -2,6 +2,8 @@ package com.streambert.tv;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
 import android.net.http.SslError;
@@ -66,7 +68,8 @@ public class MainActivity extends Activity {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Runnable vidSrcHideTask = () -> {
         vidSrcChrome = false;
-        vidSrcPost("{\"sb\":1,\"cmd\":\"hide\"}");
+        if (isVidrift(playerHost)) vidriftEval("hide");
+        else vidSrcPost("{\"sb\":1,\"cmd\":\"hide\"}");
     };
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -156,7 +159,45 @@ public class MainActivity extends Activity {
         webView.setFocusable(true);
         webView.setFocusableInTouchMode(true);
         webView.requestFocus();
-        webView.loadUrl(getString(R.string.start_url));
+        rememberStartUrl(getIntent());
+        webView.loadUrl(currentStartUrl());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (!rememberStartUrl(intent)) return;
+        if (playerVisible) closePlayer(false);
+        showingError = false;
+        status.setVisibility(View.GONE);
+        webView.loadUrl(currentStartUrl());
+    }
+
+    private String currentStartUrl() {
+        String saved = prefs().getString("start_url", null);
+        if (isHttpUrl(saved)) return saved;
+        return getString(R.string.start_url);
+    }
+
+    private boolean rememberStartUrl(Intent intent) {
+        if (intent == null) return false;
+        String extra = intent.getStringExtra("start_url");
+        if (!isHttpUrl(extra)) return false;
+        prefs().edit().putString("start_url", extra).apply();
+        return true;
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences("streambert", MODE_PRIVATE);
+    }
+
+    private static boolean isHttpUrl(String url) {
+        if (url == null) return false;
+        Uri uri = Uri.parse(url.trim());
+        String scheme = uri.getScheme();
+        return uri.getHost() != null
+                && ("http".equals(scheme) || "https".equals(scheme));
     }
 
     private void showOffline() {
@@ -168,7 +209,7 @@ public class MainActivity extends Activity {
     private void retry() {
         showingError = false;
         status.setVisibility(View.GONE);
-        webView.loadUrl(getString(R.string.start_url));
+        webView.loadUrl(currentStartUrl());
     }
 
     @Override
@@ -203,6 +244,36 @@ public class MainActivity extends Activity {
         }
         if (playerVisible) {
             if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
+            if (isVidrift(playerHost)) {
+                if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_MEDIA_REWIND) {
+                    vidriftCommand("left");
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+                    vidriftCommand("right");
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                    vidriftCommand("up");
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    vidriftCommand("down");
+                    return true;
+                }
+                if (isSelect(code)) {
+                    vidriftCommand("enter");
+                    return true;
+                }
+                if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                        || code == KeyEvent.KEYCODE_MEDIA_PLAY
+                        || code == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+                    vidriftCommand("pause");
+                    return true;
+                }
+                if (isDpad(code)) return true;
+                return playerWeb.dispatchKeyEvent(event);
+            }
             if (isVidSrc(playerHost)) {
                 if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_MEDIA_REWIND) {
                     vidSrcCommand("left");
@@ -522,6 +593,10 @@ public class MainActivity extends Activity {
         view.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                WebResourceResponse hls = injectVidriftHls(request);
+                if (hls != null) return hls;
+                WebResourceResponse vidrift = injectVidriftBoot(request);
+                if (vidrift != null) return vidrift;
                 return injectVidSrcBridge(request);
             }
 
@@ -544,8 +619,10 @@ public class MainActivity extends Activity {
                 }
                 injectPlayerChrome(view, url);
                 injectEpisodeMatch(view, url);
+                injectVidriftRuntime(view, url);
                 view.postDelayed(() -> injectPlayerChrome(view, url), 700);
                 view.postDelayed(() -> injectEpisodeMatch(view, url), 700);
+                view.postDelayed(() -> injectVidriftRuntime(view, url), 700);
                 view.postDelayed(() -> injectPlayerChrome(view, url), 2000);
             }
 
@@ -589,6 +666,115 @@ public class MainActivity extends Activity {
         return host != null && (host.equals("vsembed.su") || host.endsWith(".vsembed.su"));
     }
 
+    private static boolean isVidrift(String host) {
+        return host != null && host.contains("vidrift");
+    }
+
+    /** Vidrift: Up shows the bar. Left and right move, or seek while it is hidden. Down opens subtitles. */
+    private void vidriftCommand(String cmd) {
+        if ("hide".equals(cmd)) {
+            vidSrcChrome = false;
+            vidriftEval("hide");
+            return;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastVidSrcAt < 280) return;
+        lastVidSrcAt = now;
+        if ("up".equals(cmd)) vidSrcChrome = true;
+        if ("down".equals(cmd) && !vidSrcChrome) return;
+        if ("enter".equals(cmd) && !vidSrcChrome) {
+            vidriftEval("enter");
+            return;
+        }
+        vidriftEval(cmd);
+        if (vidSrcChrome || "up".equals(cmd) || "down".equals(cmd) || "enter".equals(cmd)) {
+            vidSrcChrome = true;
+            mainHandler.removeCallbacks(vidSrcHideTask);
+            mainHandler.postDelayed(vidSrcHideTask, 5000);
+        }
+    }
+
+    private void vidriftEval(String cmd) {
+        if (playerWeb == null) return;
+        playerWeb.evaluateJavascript(
+                "window.__sbVidrift&&window.__sbVidrift(" + JSONObject.quote(cmd) + ")",
+                null);
+    }
+
+    /** The embed document is the top-level page, so the remote has to be installed after it loads. */
+    private void injectVidriftRuntime(WebView view, String url) {
+        if (view == null || url == null || !url.contains("vidrift")) return;
+        view.evaluateJavascript(vidriftRuntime(), null);
+    }
+
+    private static String vidriftRuntime() {
+        return "(function(){"
+                + "if(window.__sbVidrift)return;"
+                + "var ids=['centerBack','centerToggle','centerFwd','lbSubs'];"
+                + "var at=1,menuAt=-1,chrome=false,timer=0,stopBoot=false,locked=false;"
+                + "function $(id){return document.getElementById(id);}"
+                + "function style(){if(document.getElementById('sb-vr'))return;"
+                + "var css=document.createElement('style');css.id='sb-vr';"
+                + "css.textContent='.sb-vr-focus{outline:3px solid #fff !important;outline-offset:3px;border-radius:8px}';"
+                + "document.documentElement.appendChild(css);}"
+                + "function rows(){var menu=$('lbSubsMenu');"
+                + "if(menu&&menu.classList.contains('show')){var labeled=[].slice.call(menu.querySelectorAll('[data-s]'));"
+                + "if(labeled.length)return labeled;}"
+                + "var panel=$('subtitlesPanel');if(!panel||!panel.classList.contains('show'))return [];"
+                + "return [].slice.call(panel.querySelectorAll('[data-sub]'));}"
+                + "function paint(){var old=document.querySelectorAll('.sb-vr-focus');"
+                + "for(var i=0;i<old.length;i++)old[i].classList.remove('sb-vr-focus');"
+                + "if(!chrome)return;style();"
+                + "if(menuAt>=0){var list=rows();if(list[menuAt])list[menuAt].classList.add('sb-vr-focus');return;}"
+                + "var el=$(ids[at]);if(el)el.classList.add('sb-vr-focus');}"
+                + "function show(){var player=$('player');if(player)player.classList.add('controls-visible');"
+                + "chrome=true;clearTimeout(timer);timer=setTimeout(hide,5000);paint();}"
+                + "function hide(){chrome=false;menuAt=-1;var player=$('player');"
+                + "if(player)player.classList.remove('controls-visible');"
+                + "var menu=$('lbSubsMenu');if(menu)menu.classList.remove('show');"
+                + "var panel=$('subtitlesPanel');if(panel)panel.classList.remove('show');"
+                + "var btn=$('lbSubs');if(btn)btn.classList.remove('active');paint();}"
+                + "function seek(delta){var video=$('video');if(!video)return;"
+                + "var next=(video.currentTime||0)+delta;if(next<0)next=0;"
+                + "if(video.duration&&next>video.duration)next=Math.max(0,video.duration-0.5);"
+                + "video.currentTime=next;}"
+                + "function rank(label){if(label==='4K'||label==='2160p')return 5;"
+                + "if(label==='1080p')return 4;if(label==='720p')return 3;if(label==='480p')return 2;"
+                + "if(label==='360p')return 1;return 0;}"
+                + "window.addEventListener('message',function(e){var d=e.data||{};"
+                + "if(d.type!=='vidrift:state'||locked)return;"
+                + "var best='',score=0,list=d.qualities||[],i,s;"
+                + "for(i=0;i<list.length;i++){s=rank(String(list[i].label||''));"
+                + "if(s>score){score=s;best=list[i].label;}}"
+                + "if(!best)return;locked=true;"
+                + "window.postMessage({type:'vidrift:quality-preference',label:best},'*');});"
+                + "function boot(){if(stopBoot)return;"
+                + "try{window.postMessage({type:'vidrift:set',subtitle:'off'},'*');}catch(err){}"
+                + "try{window.postMessage({type:'vidrift:get-state'},'*');}catch(err){}}"
+                + "var ticks=0,pulse=setInterval(function(){boot();if(++ticks>8)clearInterval(pulse);},400);"
+                + "window.__sbVidrift=function(cmd){stopBoot=true;"
+                + "if(cmd==='hide'){hide();return;}"
+                + "if(cmd==='pause'||(cmd==='enter'&&!chrome)){var skip=$('introSkip');"
+                + "if(cmd==='enter'&&skip&&skip.getClientRects().length){skip.click();return;}"
+                + "var video=$('video');if(!video)return;if(video.paused)video.play();else video.pause();return;}"
+                + "if(cmd==='left'||cmd==='right'){if(!chrome){seek(cmd==='left'?-10:10);return;}"
+                + "if(menuAt>=0){menuAt=-1;show();return;}"
+                + "at=(at+(cmd==='left'?ids.length-1:1))%ids.length;show();return;}"
+                + "if(cmd==='up'){if(!chrome){at=1;menuAt=-1;show();return;}"
+                + "if(menuAt>0){menuAt--;show();return;}if(menuAt===0){menuAt=-1;show();return;}show();return;}"
+                + "if(cmd==='down'){if(!chrome)return;var list=rows();"
+                + "if(menuAt>=0){if(!list.length){menuAt=-1;show();return;}"
+                + "menuAt=Math.min(list.length-1,menuAt+1);show();return;}"
+                + "if(ids[at]==='lbSubs'){var open=$('subtitlesBtn')||$('lbSubs');if(open)open.click();"
+                + "var panel=$('subtitlesPanel');if(panel)panel.classList.add('show');"
+                + "setTimeout(function(){var next=rows();if(!next.length)return;menuAt=0;show();},80);}}"
+                + "if(cmd==='enter'){if(menuAt>=0){var picked=rows();if(picked[menuAt])picked[menuAt].click();"
+                + "menuAt=-1;show();return;}var el=$(ids[at]);if(el)el.click();"
+                + "if(ids[at]==='lbSubs'){setTimeout(function(){var next=rows();if(next.length){menuAt=0;show();}},80);}"
+                + "else show();}"
+                + "};})();";
+    }
+
     /**
      * VidSrc's buttons live in a nested player. Up shows them (rewind, play,
      * forward, captions, settings). Left and right move between them, or seek
@@ -626,6 +812,182 @@ public class MainActivity extends Activity {
                         + json
                         + ",'*');})();",
                 null);
+    }
+
+    /** hls.min.js is a subresource, so this is where the stream can be told to stay on the top rung and keep fetching ahead. */
+    private WebResourceResponse injectVidriftHls(WebResourceRequest request) {
+        if (request == null || request.getUrl() == null || !"GET".equals(request.getMethod())) return null;
+        if (!isVidrift(request.getUrl().getHost())) return null;
+        String path = request.getUrl().getPath();
+        if (path == null || !path.endsWith("/hls.min.js")) return null;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(request.getUrl().toString()).openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(12000);
+            conn.setInstanceFollowRedirects(true);
+            for (Map.Entry<String, String> header : request.getRequestHeaders().entrySet()) {
+                String name = header.getKey();
+                if (name == null) continue;
+                if ("Host".equalsIgnoreCase(name)
+                        || "Connection".equalsIgnoreCase(name)
+                        || "Accept-Encoding".equalsIgnoreCase(name)) continue;
+                conn.setRequestProperty(name, header.getValue());
+            }
+            int code = conn.getResponseCode();
+            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            byte[] raw = readFully(in);
+            if (code >= 400) return null;
+            String js = new String(raw, StandardCharsets.UTF_8);
+            if (js.contains("__sbHlsWrap")) return null;
+            String wrapped = js + vidriftHlsWrap();
+            Log.i("Streambert", "vidrift hls wrapped");
+            return new WebResourceResponse(
+                    "application/javascript",
+                    "utf-8",
+                    new ByteArrayInputStream(wrapped.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception error) {
+            Log.i("Streambert", "vidrift hls skipped " + error.getMessage());
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String vidriftHlsWrap() {
+        return "\n;if(window.Hls&&!window.__sbHlsWrap){window.__sbHlsWrap=true;var Orig=window.Hls;"
+                + "function Wrapped(cfg){cfg=Object.assign({},cfg||{});"
+                + "cfg.maxBufferLength=90;cfg.maxMaxBufferLength=180;cfg.startLevel=99;"
+                + "var hls=new Orig(cfg),once=false;"
+                + "try{hls.on(Orig.Events.MANIFEST_PARSED,function(){if(once)return;"
+                + "var n=hls.levels&&hls.levels.length;if(!n)return;once=true;"
+                + "if(hls.autoLevelEnabled)hls.nextLevel=n-1;});}catch(err){}"
+                + "return hls;}"
+                + "Wrapped.prototype=Orig.prototype;"
+                + "['isSupported','Events','ErrorTypes','ErrorDetails','DefaultConfig','version'].forEach(function(k){"
+                + "try{Wrapped[k]=Orig[k];}catch(err){}});"
+                + "window.Hls=Wrapped;}";
+    }
+
+    /**
+     * Vidrift builds its player after this page. The boot script runs first so the
+     * stream starts on the top rung and keeps downloading ahead, captions stay off,
+     * and the remote can open the bar and the subtitle list.
+     */
+    private WebResourceResponse injectVidriftBoot(WebResourceRequest request) {
+        if (request == null || request.getUrl() == null || !"GET".equals(request.getMethod())) return null;
+        String host = request.getUrl().getHost();
+        if (!isVidrift(host)) return null;
+        String path = request.getUrl().getPath();
+        if (path == null || !path.startsWith("/embed/")) return null;
+        if (path.lastIndexOf('.') > path.lastIndexOf('/')) return null;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(request.getUrl().toString()).openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(12000);
+            conn.setInstanceFollowRedirects(true);
+            for (Map.Entry<String, String> header : request.getRequestHeaders().entrySet()) {
+                String name = header.getKey();
+                if (name == null) continue;
+                if ("Host".equalsIgnoreCase(name)
+                        || "Connection".equalsIgnoreCase(name)
+                        || "Accept-Encoding".equalsIgnoreCase(name)) continue;
+                conn.setRequestProperty(name, header.getValue());
+            }
+            int code = conn.getResponseCode();
+            List<String> cookies = conn.getHeaderFields().get("Set-Cookie");
+            if (cookies != null) {
+                for (String cookie : cookies) {
+                    CookieManager.getInstance().setCookie(request.getUrl().toString(), cookie);
+                }
+            }
+            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            byte[] raw = readFully(in);
+            if (code >= 400) return null;
+            String page = new String(raw, StandardCharsets.UTF_8);
+            String mark = "<script src=\"/p-";
+            int at = page.indexOf(mark);
+            if (at < 0 || !page.contains("src=\"/hls.min.js\"")) return null;
+            String bridged = page.substring(0, at) + vidriftBoot() + page.substring(at);
+            Log.i("Streambert", "vidrift playback boot");
+            return new WebResourceResponse(
+                    "text/html", "utf-8", new ByteArrayInputStream(bridged.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception error) {
+            Log.i("Streambert", "vidrift boot skipped " + error.getMessage());
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String vidriftBoot() {
+        return "<script defer>(function(){"
+                + "if(window.__sbVr)return;window.__sbVr=true;"
+                + "if(window.Hls){var Orig=window.Hls;"
+                + "function Wrapped(cfg){cfg=Object.assign({},cfg||{});"
+                + "cfg.maxBufferLength=90;cfg.maxMaxBufferLength=180;cfg.startLevel=99;"
+                + "var hls=new Orig(cfg),once=false;"
+                + "try{hls.on(Orig.Events.MANIFEST_PARSED,function(){if(once)return;"
+                + "var n=hls.levels&&hls.levels.length;if(!n)return;once=true;"
+                + "if(hls.autoLevelEnabled)hls.nextLevel=n-1;});}catch(err){}"
+                + "return hls;}"
+                + "Wrapped.prototype=Orig.prototype;"
+                + "['isSupported','Events','ErrorTypes','ErrorDetails','DefaultConfig','version'].forEach(function(k){"
+                + "try{Wrapped[k]=Orig[k];}catch(err){}});"
+                + "window.Hls=Wrapped;}"
+                + "var ids=['centerBack','centerToggle','centerFwd','lbSubs'];"
+                + "var at=1,menuAt=-1,chrome=false,timer=0,stopBoot=false;"
+                + "function $(id){return document.getElementById(id);}"
+                + "function style(){if(document.getElementById('sb-vr'))return;"
+                + "var css=document.createElement('style');css.id='sb-vr';"
+                + "css.textContent='.sb-vr-focus{outline:3px solid #fff !important;outline-offset:3px;border-radius:8px}';"
+                + "document.documentElement.appendChild(css);}"
+                + "function rows(){var menu=$('lbSubsMenu');"
+                + "if(menu&&menu.classList.contains('show')){var labeled=[].slice.call(menu.querySelectorAll('[data-s]'));"
+                + "if(labeled.length)return labeled;}"
+                + "var panel=$('subtitlesPanel');if(!panel||!panel.classList.contains('show'))return [];"
+                + "return [].slice.call(panel.querySelectorAll('[data-sub]'));}"
+                + "function paint(){var old=document.querySelectorAll('.sb-vr-focus');"
+                + "for(var i=0;i<old.length;i++)old[i].classList.remove('sb-vr-focus');"
+                + "if(!chrome)return;style();"
+                + "if(menuAt>=0){var list=rows();if(list[menuAt])list[menuAt].classList.add('sb-vr-focus');return;}"
+                + "var el=$(ids[at]);if(el)el.classList.add('sb-vr-focus');}"
+                + "function show(){var player=$('player');if(player)player.classList.add('controls-visible');"
+                + "chrome=true;clearTimeout(timer);timer=setTimeout(hide,5000);paint();}"
+                + "function hide(){chrome=false;menuAt=-1;var player=$('player');"
+                + "if(player)player.classList.remove('controls-visible');"
+                + "var menu=$('lbSubsMenu');if(menu)menu.classList.remove('show');"
+                + "var panel=$('subtitlesPanel');if(panel)panel.classList.remove('show');"
+                + "var btn=$('lbSubs');if(btn)btn.classList.remove('active');paint();}"
+                + "function seek(delta){var video=$('video');if(!video)return;"
+                + "var next=(video.currentTime||0)+delta;if(next<0)next=0;"
+                + "if(video.duration&&next>video.duration)next=Math.max(0,video.duration-0.5);"
+                + "video.currentTime=next;}"
+                + "function subsOff(){if(stopBoot)return;"
+                + "try{window.postMessage({type:'vidrift:set',subtitle:'off'},'*');}catch(err){}}"
+                + "var ticks=0,boot=setInterval(function(){subsOff();if(++ticks>6)clearInterval(boot);},500);"
+                + "window.__sbVidrift=function(cmd){stopBoot=true;"
+                + "if(cmd==='hide'){hide();return;}"
+                + "if(cmd==='pause'||(cmd==='enter'&&!chrome)){var skip=$('introSkip');"
+                + "if(cmd==='enter'&&skip&&skip.getClientRects().length){skip.click();return;}"
+                + "var video=$('video');if(!video)return;if(video.paused)video.play();else video.pause();return;}"
+                + "if(cmd==='left'||cmd==='right'){if(!chrome){seek(cmd==='left'?-10:10);return;}"
+                + "if(menuAt>=0){menuAt=-1;show();return;}"
+                + "at=(at+(cmd==='left'?ids.length-1:1))%ids.length;show();return;}"
+                + "if(cmd==='up'){if(!chrome){at=1;menuAt=-1;show();return;}"
+                + "if(menuAt>0){menuAt--;show();return;}if(menuAt===0){menuAt=-1;show();return;}show();return;}"
+                + "if(cmd==='down'){if(!chrome)return;var list=rows();"
+                + "if(menuAt>=0){if(!list.length){menuAt=-1;show();return;}"
+                + "menuAt=Math.min(list.length-1,menuAt+1);show();return;}"
+                + "if(ids[at]==='lbSubs'){var open=$('subtitlesBtn')||$('lbSubs');if(open)open.click();"
+                + "var panel=$('subtitlesPanel');if(panel)panel.classList.add('show');"
+                + "setTimeout(function(){var next=rows();if(!next.length)return;menuAt=0;show();},80);}}"
+                + "if(cmd==='enter'){if(menuAt>=0){var picked=rows();if(picked[menuAt])picked[menuAt].click();"
+                + "menuAt=-1;show();return;}var el=$(ids[at]);if(el)el.click();"
+                + "if(ids[at]==='lbSubs'){setTimeout(function(){var next=rows();if(next.length){menuAt=0;show();}},80);}"
+                + "else show();}"
+                + "};})();</script>";
     }
 
     /** The player document is a cross-origin frame, so the remote bridge has to ride in with its HTML. */

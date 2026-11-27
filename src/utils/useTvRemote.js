@@ -302,6 +302,16 @@ export function useTvRemote({ enabled, onBack, navStackRef }) {
     let timer;
     const place = () => {
       if (isTvKeyboardOpen()) return;
+      if (document.documentElement.dataset.tvSidebarHold === "1") {
+        const button =
+          document.querySelector(".sidebar .sidebar-btn.active") ||
+          document.querySelector("[data-sidebar='search']");
+        if (button instanceof HTMLElement) {
+          lockedTo = button;
+          setGamepadFocus(button, { scroll: false });
+        }
+        return;
+      }
       const modalInput = document.querySelector(
         ".modal-overlay input, .modal-overlay textarea",
       );

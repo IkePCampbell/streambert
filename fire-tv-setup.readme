@@ -6,7 +6,7 @@ The Stick does not ship the UI. The APK is a shell with two WebViews. The app We
 
 ## What has to be running
 
-Put your own addresses in `firetv/app/src/main/res/values/strings.xml` before you build. Do not commit them.
+Put your own addresses in `.env` as `STREAMBERT_TV_URL` and `STREAMBERT_STICK`. Do not commit them. `strings.xml` keeps the `YOUR_LAN_IP` placeholder.
 
 - Fire TV Stick: `YOUR_STICK_IP`. ADB is on.
 - Mac on the same LAN: `YOUR_LAN_IP`
@@ -22,7 +22,7 @@ The Mac has to stay awake. If Vite is down, the Stick shows "Can't reach Streamb
 
 The TMDB token is the long Read Access Token, stored as `VITE_TMDB_API_KEY` in `.env`. That file is gitignored. `.env.example` only names the variable. Restart Vite after changing it.
 
-If the Mac's LAN address changes, edit `start_url` in `firetv/app/src/main/res/values/strings.xml` and rebuild the APK. The shell keeps using whatever URL was compiled in.
+If the Mac's LAN address changes, edit `STREAMBERT_TV_URL` in `.env` and run `npm run tv-url`. The Stick saves that URL. This needs a shell build that stores the address. The APK installed before that change keeps the URL it was compiled with.
 
 ## Day to day
 

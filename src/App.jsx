@@ -35,6 +35,7 @@ import UpdateModal from "./components/UpdateModal";
 import { useGamepadNav } from "./utils/useGamepadNav";
 import { isTvMode } from "./utils/tvMode";
 import { useTvRemote } from "./utils/useTvRemote";
+import { setGamepadFocus } from "./utils/gamepadSpatialNav";
 import { TvKeyboard } from "./components/TvKeyboard";
 
 // Lazy-loaded pages: each chunk is only downloaded when the user first visits
@@ -669,12 +670,17 @@ export default function App() {
     selectedRef.current = selected;
   }, [selected]);
 
+  const [sidebarHold, setSidebarHold] = useState(0);
+
   const navigateBack = useCallback(() => {
+    setShowSearch(false);
     setNavStack((prev) => {
       if (prev.length === 0) return prev;
       const last = prev[prev.length - 1];
       setPage(last.page);
       setSelected(last.selected);
+      // A title opened from search should land on the sidebar, not the search.
+      if (last.focusSidebar) setSidebarHold((n) => n + 1);
       if (typeof gc === "function") {
         requestIdleCallback(() => gc(), { timeout: 2000 });
       }
@@ -682,10 +688,14 @@ export default function App() {
     });
   }, []);
 
-  const navigate = useCallback((pg, data = null) => {
+  const navigate = useCallback((pg, data = null, options = {}) => {
     setNavStack((prev) => [
       ...prev,
-      { page: pageRef.current, selected: selectedRef.current },
+      {
+        page: pageRef.current,
+        selected: selectedRef.current,
+        focusSidebar: options.focusSidebar === true,
+      },
     ]);
     setSelected(data);
     setPage(pg);
@@ -786,11 +796,38 @@ export default function App() {
   );
 
   const handleSelectResult = useCallback(
-    (item) => {
-      navigate(item.media_type === "tv" ? "tv" : "movie", item);
+    (item, options) => {
+      navigate(
+        item.media_type === "tv" ? "tv" : "movie",
+        item,
+        options,
+      );
     },
     [navigate],
   );
+
+  useEffect(() => {
+    if (!sidebarHold) return undefined;
+    document.documentElement.dataset.tvSidebarHold = "1";
+    const focusSidebar = () => {
+      const button =
+        document.querySelector(".sidebar .sidebar-btn.active") ||
+        document.querySelector("[data-sidebar='search']");
+      if (button instanceof HTMLElement) {
+        setGamepadFocus(button, { scroll: false });
+      }
+    };
+    focusSidebar();
+    const frame = requestAnimationFrame(focusSidebar);
+    const timer = setTimeout(() => {
+      delete document.documentElement.dataset.tvSidebarHold;
+    }, 700);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      delete document.documentElement.dataset.tvSidebarHold;
+    };
+  }, [sidebarHold]);
 
   const saveApiKey = useCallback((key) => {
     secureStorage.set("apikey", key);
@@ -1235,7 +1272,9 @@ export default function App() {
         {showSearch && (
           <SearchModal
             apiKey={apiKey}
-            onSelect={handleSelectResult}
+            onSelect={(item) =>
+              handleSelectResult(item, { focusSidebar: true })
+            }
             onClose={() => setShowSearch(false)}
             offline={offline}
           />
